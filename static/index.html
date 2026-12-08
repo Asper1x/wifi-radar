@@ -1,0 +1,475 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Wi-Fi CSI Radar</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <div class="console-shell">
+    <header class="top-bar">
+      <div class="brand-block">
+        <h1 class="instrument-title">Wi-Fi CSI Radar</h1>
+        <span class="sim-badge" id="simBadge" hidden>Simulation Mode</span>
+      </div>
+
+      <div class="status-cluster" aria-live="polite">
+        <span class="status-dot" id="statusDot" data-state="no_signal"></span>
+        <span class="status-text" id="statusText">Waiting for signal</span>
+      </div>
+
+      <div class="top-actions">
+        <button type="button" class="btn btn-secondary" id="simWaveBtn" hidden>
+          Simulate Motion
+        </button>
+        <button type="button" class="btn btn-secondary" id="trainFullscreenBtn" aria-pressed="false" title="Fullscreen training mode with large metrics and map (Key F)">
+          Training Fullscreen
+        </button>
+        <button type="button" class="btn btn-secondary" id="spyModeBtn" aria-pressed="false" title="Stealth dark 3D view (Key S)">
+          Spy Mode
+        </button>
+        <button type="button" class="btn btn-secondary" id="soundBtn" aria-pressed="false" title="Audio motion indicator">
+          Sound Off
+        </button>
+        <button type="button" class="btn btn-secondary" id="snapshotBtn" title="Save current frame as PNG">
+          Save PNG
+        </button>
+        <button type="button" class="btn btn-secondary" id="freezeBtn" aria-pressed="false" title="Spacebar">
+          Freeze Frame
+        </button>
+        <button type="button" class="btn btn-primary" id="calibrateBtn">
+          <span class="btn-progress" id="calProgressFill"></span>
+          <span class="btn-label" id="calibrateLabel">Calibrate Room</span>
+        </button>
+      </div>
+    </header>
+
+    <div class="connection-banner" id="connectionBanner" role="alert" hidden>
+      Lost connection to Raspberry Pi 4B server. Attempting to reconnect...
+    </div>
+
+    <main class="instrument-grid">
+      <section class="primary-stage" aria-label="Primary CSI visualizations">
+        <div class="viewport-header">
+          <div class="section-heading">
+            <h2 id="viewportTitle">3D Room — Continuous Wi-Fi CSI Tracking</h2>
+            <p class="section-hint" id="waterfallSubtitle">
+              Smooth 3D sphere tracking in meters via model.npz + detected obstacles
+            </p>
+          </div>
+          <div class="viewport-controls">
+            <button type="button" class="btn btn-ghost-sm" id="devicesPanelBtn" aria-pressed="false" title="Auto-place or drag Pi 4B and Pico 2 W positions">
+              Devices
+            </button>
+            <button type="button" class="btn btn-ghost-sm" id="obstaclesToggleBtn" aria-pressed="true" title="Show inferred obstacles (unwalked areas during training)">
+              Obstacles
+            </button>
+            <button type="button" class="btn btn-ghost-sm" id="ghostToggleBtn" aria-pressed="true" title="Show camera ground-truth marker (Ghost) and live error in meters">
+              Ghost
+            </button>
+            <button type="button" class="btn btn-ghost-sm" id="zoneFallbackBtn" aria-pressed="false" title="Show legacy 4-zone fallback mode">
+              4 Zones
+            </button>
+            <div class="segmented-control" role="group" aria-label="Visualization mode">
+              <button type="button" class="seg-btn is-active" data-mode="locator" aria-pressed="true">3D Room</button>
+              <button type="button" class="seg-btn" data-mode="training" aria-pressed="false">Coverage Map</button>
+              <button type="button" class="seg-btn" data-mode="fresnel3d" aria-pressed="false">3D Fresnel</button>
+              <button type="button" class="seg-btn" data-mode="delta" aria-pressed="false">Spectrogram</button>
+              <button type="button" class="seg-btn" data-mode="amp" aria-pressed="false">Amplitude</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="waterfall-frame" id="mainViewportFrame">
+          <canvas id="waterfallCanvas" aria-label="3D Room, 3D Fresnel Zone and Wi-Fi CSI Spectrogram"></canvas>
+          <button type="button" class="spy-exit-btn" id="spyExitBtn" hidden>
+            Exit Spy Mode (Esc)
+          </button>
+          <div class="train-fs-bar" id="trainFsBar" hidden>
+            <div class="train-fs-top">
+              <div class="train-fs-coach" id="fsCoachHint">
+                Start the camera and begin recording a session
+              </div>
+              <div class="train-fs-actions">
+                <button type="button" class="btn btn-primary train-fs-rec-btn" id="fsRecToggleBtn" data-recording="false">
+                  Start Recording
+                </button>
+                <button type="button" class="btn btn-secondary train-fs-exit-btn" id="trainFsExitBtn">
+                  Exit (Esc)
+                </button>
+              </div>
+            </div>
+            <div class="train-fs-metrics">
+              <div class="fs-metric">
+                <span class="fs-metric-k">Ready (≥20 smp)</span>
+                <strong class="mono-val fs-metric-v" id="fsReadyPct">0%</strong>
+                <div class="fs-bar-track">
+                  <div class="fs-bar-fill fs-bar-vis" id="fsVisitedBar" style="width: 0%"></div>
+                  <div class="fs-bar-fill fs-bar-rdy" id="fsReadyBar" style="width: 0%"></div>
+                </div>
+              </div>
+              <div class="fs-metric">
+                <span class="fs-metric-k">Visited / Gaps</span>
+                <strong class="mono-val fs-metric-v" id="fsVisitedPct">0%</strong>
+                <span class="fs-metric-sub" id="fsColdSub">Empty: —</span>
+              </div>
+              <div class="fs-metric">
+                <span class="fs-metric-k">Walk Speed</span>
+                <strong class="mono-val fs-metric-v" id="fsSpeedVal">0.00 m/s</strong>
+                <span class="fs-metric-sub" id="fsPaceSub">Waiting</span>
+              </div>
+              <div class="fs-metric">
+                <span class="fs-metric-k">Duration / Frames</span>
+                <strong class="mono-val fs-metric-v" id="fsDurVal">0 / 120 s</strong>
+                <span class="fs-metric-sub" id="fsFramesSub">CSI: 0 · Valid: 0%</span>
+              </div>
+              <div class="fs-metric">
+                <span class="fs-metric-k">Camera / Obstacles</span>
+                <strong class="mono-val fs-metric-v" id="fsCamVal">OFF</strong>
+                <span class="fs-metric-sub" id="fsObsSub">Obstacles: 0</span>
+              </div>
+            </div>
+          </div>
+          <div class="colorbar-legend" id="colorbarLegend" aria-hidden="true">
+            <span class="legend-min">Calm</span>
+            <div class="legend-gradient"></div>
+            <span class="legend-max">Strong Wave</span>
+          </div>
+          <div class="orbit-hint" id="orbitHint" hidden>
+            Drag to rotate (double-click to reset view)
+          </div>
+          <div class="training-dock" id="trainingDock" hidden>
+            <div class="training-dock-group">
+              <span class="dock-label">View:</span>
+              <button type="button" class="dock-btn is-active" data-train-view="split">2D + 3D</button>
+              <button type="button" class="dock-btn" data-train-view="2d">2D Only</button>
+              <button type="button" class="dock-btn" data-train-view="3d">3D Only</button>
+            </div>
+            <div class="training-dock-group">
+              <span class="dock-label">Data:</span>
+              <button type="button" class="dock-btn is-active" data-train-scope="combined">All Sessions</button>
+              <button type="button" class="dock-btn" data-train-scope="current">Current</button>
+            </div>
+            <div class="training-legend" aria-hidden="true">
+              <span class="tleg"><i class="sw sw-zero"></i>0</span>
+              <span class="tleg"><i class="sw sw-low"></i>1–19</span>
+              <span class="tleg"><i class="sw sw-good"></i>20+</span>
+              <span class="tleg"><i class="sw sw-obs"></i>Obstacle</span>
+            </div>
+            <button type="button" class="dock-btn train-dock-fs-btn" id="dockTrainFsBtn" title="Training Fullscreen (F)">
+              Fullscreen (F)
+            </button>
+          </div>
+          <div class="devices-dock" id="devicesDock" hidden>
+            <div class="devices-dock-info">
+              <span class="dev-source-badge" id="devSourceBadge" data-source="default">DEFAULT</span>
+              <span class="dev-status-note" id="devStatusNote">
+                Click Auto-Place or drag Pi 4B and Pico 2 W directly on the room floor
+              </span>
+            </div>
+            <div class="devices-dock-actions">
+              <button type="button" class="dock-btn dev-auto-btn" id="autoPlaceBtn" title="Automatically locate devices via RF Fresnel Tomography (or Live RF if no sessions)">
+                Auto-Place
+              </button>
+              <button type="button" class="dock-btn" id="liveRfPlaceBtn" title="Estimate device layout from live Pico 2 W RSSI (zero camera)">
+                Live RF
+              </button>
+              <button type="button" class="dock-btn" id="rfShadowToggleBtn" aria-pressed="false" title="Show measured RF Fresnel shadowing bands on the floor">
+                RF Shadow
+              </button>
+              <button type="button" class="dock-btn" id="swapTxRxBtn" hidden title="Swap Pi 4B (RX) and Pico 2 W (TX1) endpoints">
+                Swap TX/RX
+              </button>
+              <button type="button" class="dock-clear" id="resetDevicesBtn" title="Reset device coordinates to defaults">
+                Reset
+              </button>
+            </div>
+          </div>
+          <div class="locator-dock" id="locatorDock" hidden>
+            <span class="dock-label">Zones (click = +pose, right-click = reset):</span>
+            <div class="dock-zones" id="dockZones">
+              <button type="button" class="dock-btn" data-zone="empty">Empty</button>
+              <button type="button" class="dock-btn" data-zone="z1">Zone 1</button>
+              <button type="button" class="dock-btn" data-zone="z2">Zone 2</button>
+              <button type="button" class="dock-btn" data-zone="z3">Zone 3</button>
+              <button type="button" class="dock-btn" data-zone="z4">Zone 4</button>
+            </div>
+            <div class="dock-utils">
+              <a class="dock-link" href="/api/locator/export" download="wifi_csi_dataset.json">Dataset JSON</a>
+              <button type="button" class="dock-clear" id="clearMapBtn">Clear</button>
+            </div>
+          </div>
+          <div class="empty-overlay" id="noSignalOverlay">
+            <div class="empty-box">
+              <h3>No CSI Packets on Port 5500</h3>
+              <p>
+                The server is running, but the Wi-Fi radio is not delivering frames from Pico 2 W.
+                Check transmitter power and verify the Wi-Fi channel matches <code>start_radar.sh</code> / <code>nexutil</code>.
+              </p>
+            </div>
+          </div>
+        </div>
+
+        <div class="seismograph-block">
+          <div class="seismo-header">
+            <h2>Room Motion Activity</h2>
+            <div class="seismo-readout">
+              <span class="seismo-metric-label">Current</span>
+              <span class="mono-val" id="inlineMotionVal">0.00 σ</span>
+              <span class="seismo-metric-label">Threshold</span>
+              <span class="mono-val mono-threshold" id="inlineThresholdVal">2.30 σ</span>
+            </div>
+          </div>
+          <div class="seismo-frame">
+            <canvas id="seismoCanvas" aria-label="Motion index over time"></canvas>
+          </div>
+        </div>
+      </section>
+
+      <aside class="side-column" aria-label="Channel profile, dataset recording and settings">
+        <div class="side-tabs" role="tablist" aria-label="Sidebar sections">
+          <button type="button" class="side-tab is-active" data-sidetab="monitor" aria-selected="true">Monitor</button>
+          <button type="button" class="side-tab" data-sidetab="recording" aria-selected="false">
+            <span class="rec-tab-dot" id="recTabDot" hidden></span>
+            Recording
+          </button>
+        </div>
+
+        <div class="side-pane" id="sidePaneMonitor">
+        <section class="panel-section">
+          <div class="panel-head">
+            <h2>Channel Profile</h2>
+            <span class="cal-pill" id="calStatusPill">Auto Baseline</span>
+          </div>
+          <p class="panel-note">
+            Solid line — live Wi-Fi CSI profile; dashed — room baseline.
+          </p>
+          <div class="profile-frame">
+            <canvas id="profileCanvas" aria-label="Amplitude profile across 52 subcarriers"></canvas>
+          </div>
+        </section>
+
+        <section class="panel-section">
+          <div class="panel-head">
+            <h2>Detector Settings</h2>
+            <button type="button" class="text-action" id="resetCalBtn">Reset Calibration</button>
+          </div>
+
+          <div class="detect-mode-row">
+            <div class="segmented-control segmented-full" role="group" aria-label="Detection mode">
+              <button type="button" class="seg-btn detect-btn is-active" data-detect="motion" aria-pressed="true">Motion Only</button>
+              <button type="button" class="seg-btn detect-btn" data-detect="presence" aria-pressed="false">Presence</button>
+            </div>
+            <p class="detect-hint" id="detectModeHint">
+              Reacts only to active movement; returns to calm ~1.5 s after stopping in a new spot.
+            </p>
+          </div>
+
+          <div class="control-group">
+            <div class="control-row">
+              <label for="sensitivitySlider">Detection Threshold</label>
+              <output class="mono-val" id="sensitivityOut" for="sensitivitySlider">4.0 σ</output>
+            </div>
+            <input type="range" id="sensitivitySlider" min="1.5" max="10.0" step="0.1" value="4.0">
+            <div class="slider-hints">
+              <span>Higher sensitivity</span>
+              <span>Fewer false alarms</span>
+            </div>
+          </div>
+
+          <div class="control-group">
+            <div class="control-row">
+              <label for="smoothingSlider">Signal Smoothing</label>
+              <output class="mono-val" id="smoothingOut" for="smoothingSlider">0.40</output>
+            </div>
+            <input type="range" id="smoothingSlider" min="0.15" max="1.00" step="0.05" value="0.40">
+            <div class="slider-hints">
+              <span>Smoother</span>
+              <span>Instant</span>
+            </div>
+          </div>
+        </section>
+
+        <section class="panel-section telemetry-section">
+          <div class="panel-head">
+            <h2>Channel Telemetry</h2>
+            <span class="tx-count-pill" id="txCountPill" hidden>2 TX</span>
+          </div>
+
+          <dl class="metrics-grid">
+            <div class="metric-cell">
+              <dt>Packet Rate</dt>
+              <dd class="mono-val" id="metricRate">0 Hz</dd>
+            </div>
+            <div class="metric-cell">
+              <dt>RSSI Level</dt>
+              <dd class="mono-val" id="metricRssi">— dBm</dd>
+            </div>
+            <div class="metric-cell">
+              <dt>Peak Motion</dt>
+              <dd class="mono-val" id="metricPeak">0.00 σ</dd>
+            </div>
+            <div class="metric-cell">
+              <dt>Packets Received</dt>
+              <dd class="mono-val" id="metricTotal">0</dd>
+            </div>
+          </dl>
+
+          <div class="tx-list" id="txList" aria-label="Active transmitters" hidden></div>
+
+          <div class="source-footer" id="sourceFooter">
+            <span class="source-label">Transmitter</span>
+            <span class="mono-val source-mac" id="metricMac">Waiting...</span>
+          </div>
+        </section>
+        </div>
+
+        <div class="side-pane" id="sidePaneRecording" hidden>
+          <section class="panel-section">
+            <div class="panel-head">
+              <h2>Dataset Recording (.npz)</h2>
+              <span class="cam-pill" id="camStatusPill" data-online="false">Camera OFF</span>
+            </div>
+
+            <div class="rec-form">
+              <div class="rec-input-row">
+                <label class="sr-only" for="sessionNameInput">Session name</label>
+                <input type="text" id="sessionNameInput" class="rec-input" placeholder="walk_01 or empty_01" autocomplete="off">
+              </div>
+              <label class="rec-check">
+                <input type="checkbox" id="emptySessionCheck">
+                <span>Empty room (no person, for presence head)</span>
+              </label>
+              <div class="rec-trim-row" id="recTrimRow">
+                <label class="rec-trim-label" for="trimEndsInput">Auto-trim start/end (s):</label>
+                <input type="number" id="trimEndsInput" class="rec-trim-input" min="0" max="60" step="1" value="0">
+              </div>
+              <button type="button" class="btn btn-primary rec-toggle-btn" id="recToggleBtn" data-recording="false">
+                Start Recording Session
+              </button>
+              <div class="rec-feedback" id="recFeedback">Ready to record.</div>
+            </div>
+
+            <dl class="metrics-grid rec-metrics-grid">
+              <div class="metric-cell">
+                <dt>CSI Frames</dt>
+                <dd class="mono-val" id="recFramesVal">0</dd>
+              </div>
+              <div class="metric-cell">
+                <dt>Label Rate</dt>
+                <dd class="mono-val" id="recLabelRateVal">0 Hz</dd>
+              </div>
+              <div class="metric-cell">
+                <dt>Valid Labels</dt>
+                <dd class="mono-val" id="recValidPctVal">0.0%</dd>
+              </div>
+              <div class="metric-cell">
+                <dt>Duration</dt>
+                <dd class="mono-val" id="recDurVal">0.0 s</dd>
+              </div>
+            </dl>
+          </section>
+
+          <section class="panel-section coach-section">
+            <div class="panel-head">
+              <h2>Training Coach</h2>
+              <span class="coach-badge" id="recPaceBadge" data-level="idle">Waiting</span>
+            </div>
+            <div class="coach-banner" id="recCoachHint">
+              Run <code>camera_labeler.py</code> on your MacBook and start recording a session.
+            </div>
+
+            <div class="coach-bars">
+              <div class="coach-bar-row">
+                <div class="coach-bar-label">
+                  <span>Quality coverage (≥20 samples)</span>
+                  <strong class="mono-val" id="recReadyCovVal">0%</strong>
+                </div>
+                <div class="progress-track">
+                  <div class="progress-fill progress-visited" id="recVisitedBar" style="width: 0%"></div>
+                  <div class="progress-fill progress-ready" id="recReadyBar" style="width: 0%"></div>
+                </div>
+                <div class="coach-bar-sub">
+                  <span id="recVisitedText">Visited: 0% of cells</span>
+                  <span id="recColdCellsText">Gaps: —</span>
+                </div>
+              </div>
+
+              <div class="coach-bar-row">
+                <div class="coach-bar-label">
+                  <span>Session duration goal (120 s)</span>
+                  <strong class="mono-val" id="recGoalDurVal">0 / 120 s</strong>
+                </div>
+                <div class="progress-track">
+                  <div class="progress-fill progress-dur" id="recDurBar" style="width: 0%"></div>
+                </div>
+              </div>
+            </div>
+
+            <div class="coach-pills">
+              <div class="coach-pill">
+                <span class="coach-pill-k">Walk Speed</span>
+                <span class="mono-val coach-pill-v" id="recSpeedVal">0.00 m/s</span>
+              </div>
+              <div class="coach-pill">
+                <span class="coach-pill-k">Obstacles</span>
+                <span class="mono-val coach-pill-v" id="recObstaclesVal">0 zones</span>
+              </div>
+              <div class="coach-pill">
+                <span class="coach-pill-k">Matched Sessions</span>
+                <span class="mono-val coach-pill-v" id="recMatchedSessVal">0</span>
+              </div>
+              <div class="coach-pill">
+                <span class="coach-pill-k">Calibration</span>
+                <span class="mono-val coach-pill-v" id="recCalibHashVal">—</span>
+              </div>
+            </div>
+          </section>
+
+          <section class="panel-section">
+            <div class="panel-head">
+              <h2>Floor Coverage</h2>
+              <div class="cov-head-actions">
+                <span class="mono-val rec-cov-pct" id="recCoveragePct">0%</span>
+                <button type="button" class="text-action" id="openBigTrainingBtn">Open 2D/3D Studio</button>
+              </div>
+            </div>
+            <div class="cov-mini-controls">
+              <div class="mini-seg" role="group" aria-label="Minimap view">
+                <button type="button" class="mini-seg-btn is-active" data-side-cov="2d">2D</button>
+                <button type="button" class="mini-seg-btn" data-side-cov="3d">3D</button>
+              </div>
+              <div class="mini-seg" role="group" aria-label="Coverage scope">
+                <button type="button" class="mini-seg-btn is-active" data-side-scope="combined">All Sessions</button>
+                <button type="button" class="mini-seg-btn" data-side-scope="current">Current</button>
+              </div>
+            </div>
+            <p class="panel-note">
+              Red marker — least-covered area; hatched zones — inferred obstacles.
+            </p>
+            <div class="coverage-frame">
+              <canvas id="coverageCanvas" aria-label="2D/3D floor coverage map of recorded labels"></canvas>
+            </div>
+          </section>
+
+          <section class="panel-section rec-sessions-section">
+            <div class="panel-head">
+              <h2>Saved Sessions</h2>
+              <button type="button" class="text-action" id="refreshSessionsBtn">Refresh</button>
+            </div>
+            <ul class="session-list" id="sessionList">
+              <li class="session-empty">No saved .npz files yet</li>
+            </ul>
+          </section>
+        </div>
+      </aside>
+    </main>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>
